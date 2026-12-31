@@ -6482,6 +6482,19 @@
       // Sem orçamento definido, mantém-se o comportamento de sempre: barra
       // colorida pela % do que já foi lançado, sem pílula de estado.
       var bs = hasBudget ? getBudgetStatus(r.done, r.budget) : null;
+      // v72 — mês FECHADO: uma categoria que ficou abaixo do orçamento
+      // (nem atingido nem ultrapassado, incluindo "Perto") passa a ter como
+      // referência o que foi realmente lançado, em vez do orçamento original
+      // (que fica só como texto informativo). Ultrapassadas e atingidas
+      // mantêm-se como estão. Nada é gravado — é só apresentação, coerente
+      // com plannedOutflowTotal(..., closedMonth).
+      var closedAdjusted = !!(bs && activeSpaceMonthly() && isClosedMonthKey(state.monthKey) &&
+        (bs.status === 'normal' || bs.status === 'warning'));
+      var originalBudget = r.budget;
+      if (closedAdjusted){
+        basis = r.total;
+        bs = {status: 'adjusted', percentage: 100, overAmount: 0, spent: r.done, budget: r.total};
+      }
       var pct = basis > 0 ? Math.round((r.done/basis)*100) : 0;
       var barCls = bs
         ? (bs.status === 'over' ? 'danger' : (bs.status === 'reached' || bs.status === 'warning' ? 'warning' : 'success'))
@@ -6493,13 +6506,14 @@
       var mainValueHtml = hasBudget
         ? '<span>' + euro(r.done) + '</span>' +
           '<span class="budget-cat-sep">/</span>' +
-          '<span class="budget-cat-target-amt">' + euro(r.budget) + '</span>'
+          '<span class="budget-cat-target-amt">' + euro(closedAdjusted ? r.total : r.budget) + '</span>'
         : '<span>' + euro(r.total) + '</span><span class="budget-cat-nobudget-label">gasto</span>';
 
       var statusPill = !bs ? '' :
         bs.status === 'over' ? '<span class="budget-status-pill danger">Ultrapassado</span>' :
         bs.status === 'reached' ? '<span class="budget-status-pill warning">Atingido</span>' :
-        bs.status === 'warning' ? '<span class="budget-status-pill warning">Perto</span>' : '';
+        bs.status === 'warning' ? '<span class="budget-status-pill warning">Perto</span>' :
+        bs.status === 'adjusted' ? '<span class="budget-status-pill success">Ajustado</span>' : '';
 
       // Texto contextual automático — a única fonte de verdade é sempre
       // getBudgetStatus() (bs), nunca uma segunda comparação à mão.
@@ -6512,6 +6526,9 @@
       } else if (bs.status === 'reached'){
         subtextMsg = 'Orçamento atingido';
         subtextCls = 'warning';
+      } else if (bs.status === 'adjusted'){
+        var unspent = Math.max(0, originalBudget - r.total);
+        subtextMsg = 'Orçamento original ' + euro(originalBudget) + (unspent > 0.004 ? ' · pouparam-se ' + euro(unspent) : '');
       } else {
         subtextMsg = 'Faltam ' + euro(Math.max(0, r.budget - r.done));
         if (bs.status === 'warning') subtextCls = 'warning';
@@ -6519,7 +6536,7 @@
 
       var open = state.openCategoryKey === r.def.key;
       var targetRow = hasBudget
-        ? '<div class="budget-cat-target-row">' + (activeSpaceMonthly() ? ('Orçamento de ' + monthLabelOf(state.monthKey) + (state.categoryBudgetSources && state.categoryBudgetSources[r.def.key] === 'legacy' ? ' · referência anterior sem mês' : '')) : 'Orçamento total do projeto') + '. <button type="button" class="link-btn" data-action="edit-category-budget" data-key="' + r.def.key + '">Editar orçamento</button></div>'
+        ? '<div class="budget-cat-target-row">' + (closedAdjusted ? 'Mês fechado: conta o gasto real (' + euro(r.total) + '). Orçamento original de ' + monthLabelOf(state.monthKey) + ': ' + euro(originalBudget) + '. ' : '') + (activeSpaceMonthly() ? ('Orçamento de ' + monthLabelOf(state.monthKey) + (state.categoryBudgetSources && state.categoryBudgetSources[r.def.key] === 'legacy' ? ' · referência anterior sem mês' : '')) : 'Orçamento total do projeto') + '. <button type="button" class="link-btn" data-action="edit-category-budget" data-key="' + r.def.key + '">Editar orçamento</button></div>'
         : '<div class="budget-cat-target-row">Sem orçamento definido — a mostrar a soma do que já foi lançado este mês. <button type="button" class="link-btn" data-action="edit-category-budget" data-key="' + r.def.key + '">Definir orçamento</button></div>';
       var itemsHtml = r.items.length ? r.items.map(itemRow).join('') :
         '<div class="budget-cat-empty">Ainda não lançaste despesas nesta categoria este mês.</div>';
@@ -11359,7 +11376,7 @@
   // são "dados financeiros") — tudo o resto vem só do que a pessoa
   // escreveu nos campos de texto, ou de informação técnica genérica do
   // dispositivo/browser (nunca do conteúdo da app).
-  var APP_VERSION = 'v71'; // manter sincronizado com CACHE_NAME em sw.js
+  var APP_VERSION = 'v72'; // manter sincronizado com CACHE_NAME em sw.js
 
   var FEEDBACK_CATEGORIES = [
     {key:'orcamento', label:'Orçamento'},
