@@ -3293,8 +3293,9 @@
     var sR = summaryOf(split.receitas), sD = summaryOf(split.despesas);
     var despesasSemSource = split.despesas.filter(function(e){ return !e.sourceType; });
     var sDSemSource = summaryOf(despesasSemSource);
-    var plannedOutflow = plannedOutflowTotal(split.despesas, false, budgets);
-    var rates = budgetSavingsRates(sR, sD, sDSemSource, plannedSavingsTotal(sR.total, split.despesas, budgets));
+    var closedMonth = isClosedMonthKey(monthKey);
+    var plannedOutflow = plannedOutflowTotal(split.despesas, false, budgets, closedMonth);
+    var rates = budgetSavingsRates(sR, sD, sDSemSource, plannedSavingsTotal(sR.total, split.despesas, budgets, closedMonth));
 
     var hasRealData = entries.some(function(e){ return !e.virtual; });
     var prevApplicable = computeApplicable(ctx.payments, prevMonthKey);
@@ -6396,16 +6397,31 @@
   // Taxa de poupança prevista, até haver o primeiro aporte real.
   // `budgetsOverride`: ver nota em categoryBudgetBreakdown — o Relatório
   // Mensal precisa do orçamento do MÊS DO RELATÓRIO, não do mês corrente.
-  function plannedOutflowTotal(entries, excludeSourceLinked, budgetsOverride){
+  //
+  // `closedMonth` (v71): mês JÁ FECHADO (anterior ao mês corrente). Nesse
+  // caso o orçamento deixa de reservar dinheiro — cada categoria conta só o
+  // que foi realmente lançado (pago ou por pagar, a mesma definição dos
+  // cartões de categoria). Sem isto, uma categoria que ficou abaixo do
+  // orçamento (ex.: Alimentação 650 € de orçamento, 471 € gastos) continuava
+  // a contar 650 € para sempre, enquanto as categorias ultrapassadas subiam
+  // para o gasto real — o total do mês fechado ficava sempre inflacionado.
+  // Nada é gravado: o orçamento definido continua guardado e visível nos
+  // cartões de categoria; o ajuste é só no cálculo dos totais.
+  function plannedOutflowTotal(entries, excludeSourceLinked, budgetsOverride, closedMonth){
     var rows = categoryBudgetBreakdown(entries, budgetsOverride);
     var total = 0;
     rows.forEach(function(r){
       var effectiveTotal = excludeSourceLinked
         ? r.items.reduce(function(s,e){ return s + (e.sourceType ? 0 : effectiveAmount(e)); }, 0)
         : r.total;
-      total += (r.budget != null) ? Math.max(r.budget, effectiveTotal) : effectiveTotal;
+      total += (r.budget != null && !closedMonth) ? Math.max(r.budget, effectiveTotal) : effectiveTotal;
     });
     return total;
+  }
+  // Mês anterior ao mês corrente (data local) = fechado. A passagem acontece
+  // sozinha no dia 1, sem nenhuma gravação.
+  function isClosedMonthKey(monthKey){
+    return !!monthKey && String(monthKey) < monthKeyOf(new Date());
   }
 
   // "Poupança prevista" — v69: correção sobre a v68 (ver
@@ -6425,12 +6441,14 @@
   // em plannedOutflowTotal. `budgetsOverride`: mesma razão de ser que em
   // plannedOutflowTotal — o Relatório Mensal precisa do orçamento do MÊS DO
   // RELATÓRIO, não do mês corrente.
-  function plannedSavingsTotal(receitasTotal, entries, budgetsOverride){
+  // `closedMonth` (v71): ver plannedOutflowTotal — em meses fechados conta o
+  // lançado em vez do maior entre orçamento e lançado.
+  function plannedSavingsTotal(receitasTotal, entries, budgetsOverride, closedMonth){
     var rows = categoryBudgetBreakdown(entries, budgetsOverride);
     var outrasCategorias = 0;
     rows.forEach(function(r){
       if (r.def.key === 'poupanca' || r.def.key === 'investimentos' || r.def.key === 'creditos') return;
-      var effectiveTotal = (r.budget != null) ? Math.max(r.budget, r.total) : r.total;
+      var effectiveTotal = (r.budget != null && !closedMonth) ? Math.max(r.budget, r.total) : r.total;
       outrasCategorias += effectiveTotal;
     });
     return receitasTotal - outrasCategorias;
@@ -6692,7 +6710,8 @@
     // logo abaixo, para as duas leituras (o que já lancei vs. o que já
     // planeei/orçamentei) ficarem lado a lado, em vez de seres obrigado a
     // fazer as contas de cabeça a partir do mesmo número duas vezes.
-    var plannedOutflow = plannedOutflowTotal(split.despesas, false);
+    var closedMonthView = isClosedMonthKey(state.monthKey);
+    var plannedOutflow = plannedOutflowTotal(split.despesas, false, undefined, closedMonthView);
 
     var html = summaryCardHtml({
       saldoLabel: 'Disponível planeado',
@@ -6701,7 +6720,9 @@
       receitasTotal: sR.total, receitasDone: sR.done,
       despesasTotal: sD.total, despesasDone: sD.done,
       remainingCount: despesasPend.length, remainingTotal: remainingTotal, overdueCount: overdueList.length,
-      note: 'Os registos recorrentes replicam-se sozinhos todos os meses — não precisam de os voltar a criar.'
+      note: closedMonthView
+        ? 'Mês fechado: cada categoria conta o que foi realmente gasto, não o orçamento definido (que continua visível em cada categoria).'
+        : 'Os registos recorrentes replicam-se sozinhos todos os meses — não precisam de os voltar a criar.'
     });
 
     // Taxa de Poupança Mensal / Margem após essenciais — só faz sentido para
@@ -6711,7 +6732,7 @@
     var activeSpTV = activeSpace();
     if (!activeSpTV || activeSpTV.type !== 'temporario'){
       var despesasSemSource = split.despesas.filter(function(e){ return !e.sourceType; });
-      html += savingsRateCardHtml(sR, sD, summaryOf(despesasSemSource), plannedSavingsTotal(sR.total, split.despesas));
+      html += savingsRateCardHtml(sR, sD, summaryOf(despesasSemSource), plannedSavingsTotal(sR.total, split.despesas, undefined, closedMonthView));
     }
 
     html += zeroBudgetBannerHtml(sR.total, plannedOutflow);
@@ -11338,7 +11359,7 @@
   // são "dados financeiros") — tudo o resto vem só do que a pessoa
   // escreveu nos campos de texto, ou de informação técnica genérica do
   // dispositivo/browser (nunca do conteúdo da app).
-  var APP_VERSION = 'v70'; // manter sincronizado com CACHE_NAME em sw.js
+  var APP_VERSION = 'v71'; // manter sincronizado com CACHE_NAME em sw.js
 
   var FEEDBACK_CATEGORIES = [
     {key:'orcamento', label:'Orçamento'},
